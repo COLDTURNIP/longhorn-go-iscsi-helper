@@ -2,7 +2,6 @@ package util
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -10,50 +9,118 @@ import (
 	lhnet "github.com/longhorn/go-common-libs/net"
 )
 
-func TestIPFamilyDecisionTable(t *testing.T) {
-	for _, family := range []lhnet.IPFamily{lhnet.IPFamilyIPv4, lhnet.IPFamilyIPv6} {
-		for _, storage := range []bool{false, true} {
-			for _, podIP := range []string{"192.0.2.10", "2001:db8::10"} {
-				for _, dualStack := range []bool{false, true} {
-					name := fmt.Sprintf("%s/storage=%v/pod=%s/dual=%v", family, storage, podIP, dualStack)
-					t.Run(name, func(t *testing.T) {
-						t.Parallel()
-						ifaces := []net.Interface{{Name: "other0"}, {Name: "pod0"}}
-						addresses := map[string][]net.Addr{
-							"other0": {&net.IPNet{IP: net.ParseIP("198.51.100.20")}, &net.IPNet{IP: net.ParseIP("2001:db8:2::20")}},
-							"pod0":   {&net.IPNet{IP: net.ParseIP("127.0.0.1")}, &net.IPAddr{IP: net.ParseIP("fe80::1")}, &net.IPNet{IP: net.ParseIP(podIP)}},
-						}
-						if dualStack {
-							addresses["pod0"] = append(addresses["pod0"], &net.IPAddr{IP: net.ParseIP("192.0.2.10")}, &net.IPNet{IP: net.ParseIP("2001:db8::10")})
-						}
-						if storage {
-							// Put storage first and provide usable addresses of both families.
-							ifaces = append([]net.Interface{{Name: "lhnet1"}}, ifaces...)
-							addresses["lhnet1"] = []net.Addr{&net.IPNet{IP: net.ParseIP("198.51.100.10")}, &net.IPNet{IP: net.ParseIP("2001:db8:1::10")}}
-						}
-						ip, err := getIPToHostByFamily(family, podIP, func() ([]net.Interface, error) {
-							return ifaces, nil
-						}, func(iface net.Interface) ([]net.Addr, error) {
-							if iface.Name == "lhnet1" {
-								t.Fatal("storage interface addresses must never be consulted")
-							}
-							return addresses[iface.Name], nil
-						})
-						if dualStack || lhnet.IsUsableIPForFamily(net.ParseIP(podIP), family) {
-							want := "192.0.2.10"
-							if family == lhnet.IPFamilyIPv6 {
-								want = "2001:db8::10"
-							}
-							if err != nil || ip != want {
-								t.Fatalf("IP/error = %q/%v, want pod-network %q", ip, err, want)
-							}
-						} else if ip != "" || err == nil || !strings.Contains(err.Error(), "no usable "+string(family)+" address on POD_IP interface pod0") {
-							t.Fatalf("IP/error = %q/%v, want strict missing-family error despite other/storage addresses", ip, err)
-						}
-					})
-				}
-			}
+// fakeInterface is an interface for the fake interface lookups. An address
+// with a prefix length, such as "192.0.2.10/24", becomes a *net.IPNet. An
+// address without it becomes a *net.IPAddr.
+type fakeInterface struct {
+	name    string
+	addrs   []string
+	addrErr error
+}
+
+func fakeIface(name string, addrs ...string) fakeInterface {
+	return fakeInterface{name: name, addrs: addrs}
+}
+
+// fakeInterfaceLookups returns the interface and address lookups for
+// getIPToHostByFamily. The test fails if the storage interface addresses are
+// read.
+func fakeInterfaceLookups(t *testing.T, ifaces []fakeInterface) (func() ([]net.Interface, error), func(net.Interface) ([]net.Addr, error)) {
+	t.Helper()
+	byName := map[string]fakeInterface{}
+	netIfaces := make([]net.Interface, 0, len(ifaces))
+	for _, iface := range ifaces {
+		byName[iface.name] = iface
+		netIfaces = append(netIfaces, net.Interface{Name: iface.name})
+	}
+	interfaces := func() ([]net.Interface, error) { return netIfaces, nil }
+	interfaceAddrs := func(iface net.Interface) ([]net.Addr, error) {
+		if iface.Name == lhnet.StorageNetworkInterface {
+			t.Fatal("storage interface addresses must never be read")
 		}
+		fake := byName[iface.Name]
+		if fake.addrErr != nil {
+			return nil, fake.addrErr
+		}
+		addrs := make([]net.Addr, 0, len(fake.addrs))
+		for _, addr := range fake.addrs {
+			if ip, ipNet, err := net.ParseCIDR(addr); err == nil {
+				addrs = append(addrs, &net.IPNet{IP: ip, Mask: ipNet.Mask})
+				continue
+			}
+			ip := net.ParseIP(addr)
+			if ip == nil {
+				t.Fatalf("invalid fake address %q", addr)
+			}
+			addrs = append(addrs, &net.IPAddr{IP: ip})
+		}
+		return addrs, nil
+	}
+	return interfaces, interfaceAddrs
+}
+
+func TestIPFamilyDecisionTable(t *testing.T) {
+	const (
+		podIPv4 = "192.0.2.10"
+		podIPv6 = "2001:db8::10"
+	)
+	// Every interface except the storage interface also has a loopback or
+	// link-local address, which is never usable.
+	var (
+		other     = fakeIface("other0", "198.51.100.20/24", "2001:db8:2::20/64")
+		storage   = fakeIface("lhnet1", "198.51.100.10/24", "2001:db8:1::10/64")
+		podOnlyV4 = fakeIface("pod0", "127.0.0.1/8", "fe80::1", "192.0.2.10/24")
+		podOnlyV6 = fakeIface("pod0", "127.0.0.1/8", "fe80::1", "2001:db8::10/64")
+		podDualV4 = fakeIface("pod0", "127.0.0.1/8", "fe80::1", "192.0.2.10/24", "2001:db8::10")
+		podDualV6 = fakeIface("pod0", "127.0.0.1/8", "fe80::1", "2001:db8::10/64", "192.0.2.10")
+		otherErr  = fakeInterface{name: "other0", addrErr: errors.New("address enumeration failed")}
+	)
+	const (
+		noIPv4 = "no usable ipv4 address on POD_IP interface pod0"
+		noIPv6 = "no usable ipv6 address on POD_IP interface pod0"
+	)
+	tests := []struct {
+		name     string
+		family   lhnet.IPFamily
+		podIP    string
+		ifaces   []fakeInterface
+		wantIP   string
+		wantText string
+	}{
+		{name: "ipv4/pod ipv4/single-stack", family: lhnet.IPFamilyIPv4, podIP: podIPv4, ifaces: []fakeInterface{other, podOnlyV4}, wantIP: podIPv4},
+		{name: "ipv4/pod ipv4/single-stack/storage", family: lhnet.IPFamilyIPv4, podIP: podIPv4, ifaces: []fakeInterface{storage, other, podOnlyV4}, wantIP: podIPv4},
+		{name: "ipv4/pod ipv4/dual-stack", family: lhnet.IPFamilyIPv4, podIP: podIPv4, ifaces: []fakeInterface{other, podDualV4}, wantIP: podIPv4},
+		{name: "ipv4/pod ipv4/dual-stack/storage", family: lhnet.IPFamilyIPv4, podIP: podIPv4, ifaces: []fakeInterface{storage, other, podDualV4}, wantIP: podIPv4},
+		{name: "ipv4/pod ipv6/single-stack", family: lhnet.IPFamilyIPv4, podIP: podIPv6, ifaces: []fakeInterface{other, podOnlyV6}, wantText: noIPv4},
+		{name: "ipv4/pod ipv6/single-stack/storage", family: lhnet.IPFamilyIPv4, podIP: podIPv6, ifaces: []fakeInterface{storage, other, podOnlyV6}, wantText: noIPv4},
+		{name: "ipv4/pod ipv6/dual-stack", family: lhnet.IPFamilyIPv4, podIP: podIPv6, ifaces: []fakeInterface{other, podDualV6}, wantIP: podIPv4},
+		{name: "ipv4/pod ipv6/dual-stack/storage", family: lhnet.IPFamilyIPv4, podIP: podIPv6, ifaces: []fakeInterface{storage, other, podDualV6}, wantIP: podIPv4},
+		{name: "ipv6/pod ipv4/single-stack", family: lhnet.IPFamilyIPv6, podIP: podIPv4, ifaces: []fakeInterface{other, podOnlyV4}, wantText: noIPv6},
+		{name: "ipv6/pod ipv4/single-stack/storage", family: lhnet.IPFamilyIPv6, podIP: podIPv4, ifaces: []fakeInterface{storage, other, podOnlyV4}, wantText: noIPv6},
+		{name: "ipv6/pod ipv4/dual-stack", family: lhnet.IPFamilyIPv6, podIP: podIPv4, ifaces: []fakeInterface{other, podDualV4}, wantIP: podIPv6},
+		{name: "ipv6/pod ipv4/dual-stack/storage", family: lhnet.IPFamilyIPv6, podIP: podIPv4, ifaces: []fakeInterface{storage, other, podDualV4}, wantIP: podIPv6},
+		{name: "ipv6/pod ipv6/single-stack", family: lhnet.IPFamilyIPv6, podIP: podIPv6, ifaces: []fakeInterface{other, podOnlyV6}, wantIP: podIPv6},
+		{name: "ipv6/pod ipv6/single-stack/storage", family: lhnet.IPFamilyIPv6, podIP: podIPv6, ifaces: []fakeInterface{storage, other, podOnlyV6}, wantIP: podIPv6},
+		{name: "ipv6/pod ipv6/dual-stack", family: lhnet.IPFamilyIPv6, podIP: podIPv6, ifaces: []fakeInterface{other, podDualV6}, wantIP: podIPv6},
+		{name: "ipv6/pod ipv6/dual-stack/storage", family: lhnet.IPFamilyIPv6, podIP: podIPv6, ifaces: []fakeInterface{storage, other, podDualV6}, wantIP: podIPv6},
+		{name: "ipv4/address error on other interface is skipped", family: lhnet.IPFamilyIPv4, podIP: podIPv4, ifaces: []fakeInterface{otherErr, podOnlyV4}, wantIP: podIPv4},
+		{name: "ipv6/address error on other interface is skipped", family: lhnet.IPFamilyIPv6, podIP: podIPv4, ifaces: []fakeInterface{storage, otherErr, podDualV4}, wantIP: podIPv6},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			interfaces, interfaceAddrs := fakeInterfaceLookups(t, tt.ifaces)
+			ip, err := getIPToHostByFamily(tt.family, tt.podIP, interfaces, interfaceAddrs)
+			if tt.wantText == "" {
+				if err != nil || ip != tt.wantIP {
+					t.Fatalf("IP/error = %q/%v, want pod-network %q", ip, err, tt.wantIP)
+				}
+				return
+			}
+			if ip != "" || err == nil || !strings.Contains(err.Error(), tt.wantText) {
+				t.Fatalf("IP/error = %q/%v, want error containing %q despite other and storage addresses", ip, err, tt.wantText)
+			}
+		})
 	}
 }
 
@@ -76,7 +143,7 @@ func TestIPFamilyErrors(t *testing.T) {
 		{name: "unusable POD_IP", family: lhnet.IPFamilyIPv6, podIP: "fe80::1", wantText: "invalid POD_IP"},
 		{name: "invalid family", family: lhnet.IPFamily("bogus"), podIP: "192.0.2.10", wantText: "invalid explicit IP family"},
 		{name: "interface error", family: lhnet.IPFamilyIPv4, podIP: "192.0.2.10", interfaceErr: interfaceErr, wantErr: interfaceErr},
-		{name: "address error", family: lhnet.IPFamilyIPv6, podIP: "2001:db8::10", ifaces: []net.Interface{{Name: "pod0"}}, addressErr: addressErr, wantErr: addressErr},
+		{name: "address error on the only interface", family: lhnet.IPFamilyIPv6, podIP: "2001:db8::10", ifaces: []net.Interface{{Name: "pod0"}}, addressErr: addressErr, wantText: "cannot find pod-network interface"},
 		{name: "POD_IP interface absent", family: lhnet.IPFamilyIPv4, podIP: "192.0.2.10", ifaces: []net.Interface{{Name: "other0"}}, wantText: "cannot find pod-network interface"},
 		{name: "POD_IP on storage is not pod context", family: lhnet.IPFamilyIPv4, podIP: "192.0.2.10", ifaces: []net.Interface{{Name: "lhnet1"}}, wantText: "cannot find pod-network interface"},
 	}

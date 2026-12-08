@@ -6,19 +6,20 @@ import (
 
 	lhnet "github.com/longhorn/go-common-libs/net"
 
+	"github.com/longhorn/go-iscsi-helper/iscsidev"
 	"github.com/longhorn/go-iscsi-helper/types"
 )
 
 func TestDeviceIPFamilyOptions(t *testing.T) {
 	creator := &LonghornDeviceCreator{}
 	for _, family := range []lhnet.IPFamily{lhnet.IPFamilyUnspecified, lhnet.IPFamilyIPv4, lhnet.IPFamilyIPv6} {
-		service, err := creator.NewDeviceWithOptions("volume", 4096, types.FrontendTGTBlockDev, 60, 15, 542, DeviceOptions{IPFamily: family})
+		service, err := creator.NewDeviceWithOptions("volume", 4096, types.FrontendTGTBlockDev, 60, 15, 542, iscsidev.DeviceOptions{IPFamily: family})
 		if err != nil {
 			t.Fatal(err)
 		}
 		dev := service.(*LonghornDevice)
-		if dev.options.IPFamily != family || dev.iscsiDeviceOptions().IPFamily != family {
-			t.Fatalf("device/iSCSI family = %q/%q, want %q", dev.options.IPFamily, dev.iscsiDeviceOptions().IPFamily, family)
+		if dev.options.IPFamily != family {
+			t.Fatalf("device family = %q, want %q", dev.options.IPFamily, family)
 		}
 		if dev.scsiTimeout != 60 || dev.iscsiAbortTimeout != 15 || dev.iscsiTargetRequestTimeout != 542 {
 			t.Fatal("options changed existing timeouts")
