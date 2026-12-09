@@ -1,5 +1,5 @@
-github.com/COLDTURNIP/longhorn-go-common-libs v0.0.0-20261209022845-5cf7487deb4e h1:SqTqk0ozF6qOpIb3WKmvX0KhF75HIouz2YxeYryhmWM=
-github.com/COLDTURNIP/longhorn-go-common-libs v0.0.0-20261209022845-5cf7487deb4e/go.mod h1:qBOb4jVFw+OwVX7crD9N0Aa+iFtrfk+ZaKJyFpe9FNQ=
+github.com/COLDTURNIP/longhorn-go-common-libs v0.0.0-20261209033318-ed7c3e895020 h1:hblvblf7dZuSz4f0EZieRnrD1VuRBcA2fwgOZ4M8b6M=
+github.com/COLDTURNIP/longhorn-go-common-libs v0.0.0-20261209033318-ed7c3e895020/go.mod h1:qBOb4jVFw+OwVX7crD9N0Aa+iFtrfk+ZaKJyFpe9FNQ=
 github.com/avast/retry-go/v4 v4.7.0 h1:yjDs35SlGvKwRNSykujfjdMxMhMQQM0TnIjJaHB+Zio=
 github.com/avast/retry-go/v4 v4.7.0/go.mod h1:ZMPDa3sY2bKgpLtap9JRUgk2yTAba7cgiFhqxY2Sg6Q=
 github.com/c9s/goprocinfo v0.0.0-20210130143923-c95fcf8c64a8 h1:SjZ2GvvOononHOpK84APFuMvxqsk3tEIaKH/z4Rpu3g=
