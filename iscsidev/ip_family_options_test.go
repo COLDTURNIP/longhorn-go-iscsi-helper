@@ -7,7 +7,7 @@ import (
 	lhnet "github.com/longhorn/go-common-libs/net"
 )
 
-func TestInitiatorIPFamilyOptions(t *testing.T) {
+func TestInitiatorIPWithSelectorsIPFamily(t *testing.T) {
 	for _, family := range []lhnet.IPFamily{lhnet.IPFamilyUnspecified, lhnet.IPFamilyIPv4, lhnet.IPFamilyIPv6} {
 		dev := newDevice("volume", "/socket", "longhorn", "size=4096", 60, 15, DeviceOptions{IPFamily: family}, nil)
 		if dev.options.IPFamily != family || dev.ScsiTimeout != 60 || dev.IscsiAbortTimeout != 15 {

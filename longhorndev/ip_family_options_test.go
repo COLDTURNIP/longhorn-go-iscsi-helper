@@ -10,7 +10,7 @@ import (
 	"github.com/longhorn/go-iscsi-helper/types"
 )
 
-func TestDeviceIPFamilyOptions(t *testing.T) {
+func TestNewDeviceWithOptionsIPFamily(t *testing.T) {
 	creator := &LonghornDeviceCreator{}
 	for _, family := range []lhnet.IPFamily{lhnet.IPFamilyUnspecified, lhnet.IPFamilyIPv4, lhnet.IPFamilyIPv6} {
 		service, err := creator.NewDeviceWithOptions("volume", 4096, types.FrontendTGTBlockDev, 60, 15, 542, iscsidev.DeviceOptions{IPFamily: family})
