@@ -31,4 +31,4 @@ require (
 	k8s.io/apimachinery v0.28.15 // indirect
 )
 
-replace github.com/longhorn/go-common-libs => github.com/COLDTURNIP/longhorn-go-common-libs v0.0.0-20261209033318-ed7c3e895020
+replace github.com/longhorn/go-common-libs => github.com/COLDTURNIP/longhorn-go-common-libs v0.0.0-20261210064500-78505b1cfaa6
